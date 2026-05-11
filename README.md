@@ -2,10 +2,7 @@
 
 Daily backup of homelab app configs to Google Cloud Storage (GCS), running as a Kubernetes CronJob in the local kind cluster.
 
-**What gets backed up:**
-- radarr, sonarr, prowlarr, qbittorrent — `configs/` directories (SQLite databases, XML configs, torrent resume files)
-- home-assistant — `config/` directory (automations, blueprints, custom_components, SQLite DB) and `data/` directory (HA core registries, govee2mqtt cache + certs, matter-server credentials, mosquitto persistence DB)
-- jellyfin — `configs/` directory (config XMLs, library database, plugins, metadata)
+**What gets backed up:** any apps configured in `k8s/cronjob.yaml` (volumes + rclone sync commands) and `restore.sh` (the `APPS` map). By default this includes config directories containing SQLite databases, XML/YAML configs, and other persistent state — with ephemeral files (logs, caches, transcodes) excluded via filter rules.
 
 **Schedule:** 03:00 UTC daily.
 
@@ -90,38 +87,9 @@ BACKUP_BUCKET=homelab-config-backups-yourname        # your bucket name from Ste
 
 ---
 
-### Step 7 — One-Time: Migrate mosquitto into the data/ directory
+### Step 7 — Deploy to the Cluster
 
-Before deploying, move the mosquitto directory to sit alongside the other home-assistant sub-apps:
-
-```bash
-mv ~/development/home-assistant/mosquitto ~/development/home-assistant/data/mosquitto
-```
-
-Then update the two `hostPath` entries in `~/development/home-assistant/k8s/pvc.yaml` — change the path for both `mosquitto-data` and `mosquitto-log` PVs:
-
-```
-# Before:
-path: /home/tostinat/development/home-assistant/mosquitto/data
-path: /home/tostinat/development/home-assistant/mosquitto/log
-
-# After:
-path: /home/tostinat/development/home-assistant/data/mosquitto/data
-path: /home/tostinat/development/home-assistant/data/mosquitto/log
-```
-
-Apply the updated PVCs and restart the mosquitto pod:
-
-```bash
-kubectl apply -f ~/development/home-assistant/k8s/pvc.yaml --context kind-kind
-kubectl rollout restart deployment/mosquitto -n home-assistant --context kind-kind
-```
-
----
-
-### Step 8 — Deploy to the Cluster
-
-From this directory (`~/development/config-backup/`):
+From this directory:
 
 ```bash
 # 1. Apply the namespace and CronJob manifests
@@ -133,7 +101,7 @@ just secret
 
 ---
 
-### Step 9 — Test the Backup
+### Step 8 — Test the Backup
 
 Trigger an immediate run (no need to wait for 3 AM):
 
@@ -150,14 +118,14 @@ just logs
 You should see rclone output like:
 ```
 ==> Starting config backup (Mon Apr  6 03:00:00 UTC 2026)
-2026/04/06 03:00:01 INFO  : radarr.db: Copied (new)
+2026/04/06 03:00:01 INFO  : app.db: Copied (new)
 2026/04/06 03:00:01 INFO  : config.xml: Copied (new)
 ...
 ==> Backup complete (Mon Apr  6 03:00:12 UTC 2026)
 ```
 
 Verify the files landed in GCS:
-- Open your bucket in the GCP console → you should see `radarr/`, `sonarr/`, `prowlarr/`, `qbittorrent/`, `home-assistant/`, `jellyfin/` folders
+- Open your bucket in the GCP console → you should see a folder for each app configured in `k8s/cronjob.yaml`
 
 ---
 
@@ -165,30 +133,34 @@ Verify the files landed in GCS:
 
 A `restore.sh` script is included for restoring configs from GCS back to the host.
 
+**Configuration:** edit the `APPS` map near the top of `restore.sh` to match your apps. Each entry maps an app key to a `gcs_prefix:local_path` pair:
+
+```bash
+declare -A APPS=(
+    [myapp]="myapp:/path/to/local/myapp/configs"
+    [otherapp]="otherapp:/path/to/local/otherapp/configs"
+)
+APP_ORDER=(myapp otherapp)
+```
+
+The `gcs_prefix` is the folder name inside your GCS bucket. The `local_path` is the destination directory on the host.
+
 **Prerequisites:**
 - `rclone` installed locally (`sudo apt install rclone`)
-- `gcs-key.json` present at `~/development/config-backup/gcs-key.json`
-- `.env` present at `~/development/config-backup/.env`
+- `gcs-key.json` present in this directory
+- `.env` present in this directory
 
 **Usage:**
 
 ```bash
-cd ~/development/config-backup
-
 # Interactive — prompts to restore all apps or a single one
 ./restore.sh
 
 # Restore everything
 ./restore.sh all
 
-# Restore a single app
-./restore.sh radarr
-./restore.sh sonarr
-./restore.sh prowlarr
-./restore.sh qbittorrent
-./restore.sh home-assistant/config
-./restore.sh home-assistant/data
-./restore.sh jellyfin
+# Restore a single app (use the key from the APPS map)
+./restore.sh myapp
 ```
 
 The script uses `rclone copy` so it will not delete any local files that aren't in GCS — it only adds/updates.
